@@ -72,6 +72,21 @@ It is designed to be lightweight, compatible with Steam Deck/Linux, and requires
     WINEDLLOVERRIDES="yourdllnamehere,d3d8=n,b" %command%
     ```
 
+### External DLL loaders (Modern DX11)
+
+If another mod already occupies the proxy DLL name, an external loader that
+uses `LoadLibrary` and retains loaded modules for the lifetime of the game can
+load the Modern DLL as `FalcomBGMInfo.dll` or `FalcomModernBGMInfo.dll`.
+No additional Wine DLL override is needed for this standalone DLL.
+
+For loaders that scan `mods/plugins`, put the renamed BGM Info DLL in that
+directory, together with the mod's `assets/` directory and optional
+`mod_config.yaml`. Keep the packaged runtime dependencies (e.g. yaml-cpp,
+MinHook and DirectXTK) beside the game executable unless the loader explicitly
+configures DLL dependency search paths. Do not overwrite other mods' proxy DLLs.
+Use the Modern package matching the game's architecture. Dynamic unloading
+is not supported.
+
 ---
 
 ## Troubleshooting

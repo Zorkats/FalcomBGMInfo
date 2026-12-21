@@ -1,0 +1,98 @@
+name: Modern DLL loader smoke test
+
+on:
+  pull_request:
+    paths:
+      - 'src/FalcomModernBGMInfo/**'
+      - 'src/include/**'
+      - 'tests/**'
+      - '.github/workflows/modern-loader-smoke.yml'
+  push:
+    branches:
+      - main
+      - 'fix/modern-plugin-loader-lock'
+    paths:
+      - 'src/FalcomModernBGMInfo/**'
+      - 'src/include/**'
+      - 'tests/**'
+      - '.github/workflows/modern-loader-smoke.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            platform: x64
+            triplet: x64-windows
+            minhook: minhook.x64.dll
+          - arch: x86
+            platform: Win32
+            triplet: x86-windows
+            minhook: minhook.x32.dll
+    env:
+      VCPKG_COMMIT: 4ba97a60d0cab61679faae32ad31947109908b4e
+      VCPKG_ROOT: ${{ github.workspace }}\vcpkg
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-binary-cache
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: vcpkg-binary-cache
+          key: vcpkg-${{ matrix.triplet }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('.github/workflows/release.yml') }}
+      - name: Install pinned build dependencies
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          git init --quiet $env:VCPKG_ROOT
+          git -C $env:VCPKG_ROOT fetch --quiet --depth 1 https://github.com/microsoft/vcpkg.git $env:VCPKG_COMMIT
+          git -C $env:VCPKG_ROOT checkout --quiet FETCH_HEAD
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap failed" }
+          & "$env:VCPKG_ROOT\vcpkg.exe" install --triplet ${{ matrix.triplet }} yaml-cpp minhook directx-headers directxtk
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
+      - name: Build Modern DLL and test host
+        shell: pwsh
+        run: |
+          cmake -S src/FalcomModernBGMInfo -B build -A ${{ matrix.platform }} "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}
+          if ($LASTEXITCODE -ne 0) { throw "DLL configure failed" }
+          cmake --build build --config Release --target FalcomModernBGMInfo
+          if ($LASTEXITCODE -ne 0) { throw "DLL build failed" }
+          cmake -S tests -B smoke-build -A ${{ matrix.platform }}
+          if ($LASTEXITCODE -ne 0) { throw "Test configure failed" }
+          cmake --build smoke-build --config Release
+          if ($LASTEXITCODE -ne 0) { throw "Test build failed" }
+      - name: Stage isolated test files
+        shell: pwsh
+        run: |
+          $bin = "$env:VCPKG_ROOT\installed\${{ matrix.triplet }}\bin"
+          New-Item -ItemType Directory -Force -Path stage/mods/plugins | Out-Null
+          Copy-Item smoke-build/Release/loader_smoke.exe stage/
+          Copy-Item "$bin/yaml-cpp.dll","$bin/${{ matrix.minhook }}","$bin/DirectXTK.dll" stage/
+          Copy-Item build/Release/FalcomModernBGMInfo.dll stage/mods/plugins/FalcomBGMInfo.dll
+          Copy-Item build/Release/FalcomModernBGMInfo.dll stage/mods/plugins/FalcomModernBGMInfo.dll
+          Copy-Item build/Release/FalcomModernBGMInfo.dll stage/version.dll
+      - name: Smoke test external loading and proxy forwarding
+        shell: pwsh
+        run: |
+          foreach ($name in @('mods/plugins/FalcomBGMInfo.dll', 'mods/plugins/FalcomModernBGMInfo.dll', 'version.dll')) {
+            $mode = if ($name -eq 'version.dll') { 'version' } else { 'plugin' }
+            & ./stage/loader_smoke.exe (Resolve-Path "stage/$name").Path $mode
+            if ($LASTEXITCODE -ne 0) { throw "Smoke test failed for $name" }
+          }
+      - name: Upload test DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: FalcomModernBGMInfo-${{ matrix.arch }}-loader-fix
+          path: |
+            build/Release/FalcomModernBGMInfo.dll
+            stage/yaml-cpp.dll
+            stage/${{ matrix.minhook }}
+            stage/DirectXTK.dll

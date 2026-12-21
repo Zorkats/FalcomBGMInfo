@@ -256,6 +256,14 @@ void DetectProxyType(HMODULE hModule) {
     strcpy_s(lower, filename);
     _strlwr_s(lower);
 
+    // Explicit standalone names are used with external DLL loaders. They do
+    // not proxy a system DLL, so do not load WinMM as a fallback under DllMain.
+    if (strcmp(lower, "falcombgminfo.dll") == 0 ||
+        strcmp(lower, "falcommodernbgminfo.dll") == 0) {
+        g_ProxyType = ProxyType::None;
+        return;
+    }
+
     if (strstr(lower, "xinput")) g_ProxyType = ProxyType::XInput;
     else if (strstr(lower, "version")) g_ProxyType = ProxyType::Version;
     else if (strstr(lower, "dinput8")) g_ProxyType = ProxyType::DInput8;
@@ -266,7 +274,7 @@ void DetectProxyType(HMODULE hModule) {
 }
 
 void LoadOriginalDll() {
-    if (g_hOriginalDll) return;
+    if (g_ProxyType == ProxyType::None || g_hOriginalDll) return;
 
     char systemPath[MAX_PATH];
     GetSystemDirectoryA(systemPath, MAX_PATH);

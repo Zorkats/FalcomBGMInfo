@@ -1628,12 +1628,27 @@ void InitializeHooks() {
 // =============================================================
 // DLL ENTRY POINT
 // =============================================================
+// Windows serializes DLL_THREAD_ATTACH notifications with DLL_PROCESS_ATTACH.
+// A std::thread constructor may wait for the new thread to start, which can
+// deadlock a dynamic LoadLibrary call while this DLL holds the loader lock.
+DWORD WINAPI InitializeHooksThread(LPVOID) {
+    InitializeHooks();
+    return 0;
+}
+
 BOOL WINAPI DllMain(HMODULE hModule, DWORD fdwReason, LPVOID lpReserved) {
     if (fdwReason == DLL_PROCESS_ATTACH) {
         g_ModuleHandle = hModule;
         DisableThreadLibraryCalls(hModule);
         DetectProxyType(hModule);
-        std::thread(InitializeHooks).detach();
+        // Queue initialization without waiting for the worker or invoking the
+        // C++ thread startup handshake. The thread entry runs after DllMain
+        // releases the loader lock. Closing the handle does not stop the thread.
+        if (HANDLE thread = CreateThread(nullptr, 0, InitializeHooksThread, nullptr, 0, nullptr)) {
+            CloseHandle(thread);
+        } else {
+            OutputDebugStringA("Falcom BGM Info: failed to start initialization thread.\n");
+        }
     }
     else if (fdwReason == DLL_PROCESS_DETACH) {
         g_shutdownRequested = true;
