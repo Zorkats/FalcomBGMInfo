@@ -34,6 +34,7 @@
 #include "bgm_path_utils.h"
 #include "owner_thread_subclass.h"
 #include "synchronized_snapshot.h"
+#include "toast_ui.h"
 
 extern LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam); // I don't know why it doesn't compile without this even though imgui_impl_win32.h and .cpp are included.
 
@@ -64,7 +65,8 @@ struct ModConfig {
     float toastDuration = 5.0f;
     int cooldownHours = 5;
     bool showJapanese = true;
-    float uiScale = 0.65f;
+    float uiScale = toast_ui::DefaultScale;
+    bool autoScale = false;
 };
 
 GameConfig g_Config;
@@ -176,6 +178,7 @@ void SaveConfig() {
             out << YAML::Key << "CooldownHours" << YAML::Value << config.cooldownHours;
             out << YAML::Key << "ShowJapanese" << YAML::Value << config.showJapanese;
             out << YAML::Key << "UIScale" << YAML::Value << config.uiScale;
+            out << YAML::Key << "AutoScale" << YAML::Value << config.autoScale;
             out << YAML::EndMap;
             const std::string serializedConfig = out.c_str();
             std::ofstream fout(
@@ -211,7 +214,8 @@ void LoadConfig() {
         if (config["ToastDuration"]) loadedConfig.toastDuration = config["ToastDuration"].as<float>();
         if (config["CooldownHours"]) loadedConfig.cooldownHours = config["CooldownHours"].as<int>();
         if (config["ShowJapanese"]) loadedConfig.showJapanese = config["ShowJapanese"].as<bool>();
-        if (config["UIScale"]) loadedConfig.uiScale = config["UIScale"].as<float>();
+        if (config["UIScale"]) loadedConfig.uiScale = toast_ui::NormalizeScale(config["UIScale"].as<float>());
+        if (config["AutoScale"]) loadedConfig.autoScale = config["AutoScale"].as<bool>();
         g_ModConfig.Store(loadedConfig);
         Log("Config loaded from: " + path);
     } catch (const std::exception& e) {
@@ -1023,7 +1027,11 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
             ImGui::Checkbox("Ignore Cooldown (Always Show)", &config.ignoreCooldown);
             ImGui::Checkbox("Show Japanese Name", &config.showJapanese);
             ImGui::SliderFloat("Toast Duration", &config.toastDuration, 1.0f, 20.0f, "%.1f seconds");
-            ImGui::SliderFloat("UI Scale", &config.uiScale, 0.3f, 2.0f, "%.2f");
+            ImGui::Checkbox("Auto Scale (1080p reference)", &config.autoScale);
+            ImGui::SliderFloat("Toast Scale", &config.uiScale, toast_ui::MinScale, toast_ui::MaxScale, "%.2f");
+            if (config.autoScale) {
+                ImGui::Text("Resolution multiplier: %.2fx", toast_ui::ResolutionMultiplier(true, io.DisplaySize.y));
+            }
 
             int h = config.cooldownHours;
             if (ImGui::SliderInt("Cooldown (Hours)", &h, 0, 24)) {
@@ -1052,8 +1060,9 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
         }
     }
 
-    const float UI_SCALE = config.uiScale;
-    const float SCREEN_PADDING = 10.0f;
+    const float resolutionScale = toast_ui::ResolutionMultiplier(config.autoScale, io.DisplaySize.y);
+    const float UI_SCALE = toast_ui::EffectiveScale(config.uiScale, config.autoScale, io.DisplaySize.y);
+    const float SCREEN_PADDING = 10.0f * resolutionScale;
     const float TEXT_PADDING_X = 20.0f * UI_SCALE;
     const float TEXT_PADDING_Y = 15.0f * UI_SCALE;
 
@@ -1072,11 +1081,7 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
             }
             std::string line5 = g_currentBgmInfo.album;
 
-            bool fontPushed = false;
-            if (g_pToastFont && g_pToastFont->IsLoaded()) {
-                ImGui::PushFont(g_pToastFont);
-                fontPushed = true;
-            }
+            toast_ui::FontScope toastFont(g_pToastFont, UI_SCALE);
 
             ImVec2 s1 = ImGui::CalcTextSize(line1.c_str());
             ImVec2 s2 = ImGui::CalcTextSize(line2.c_str());
@@ -1085,11 +1090,12 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
             ImVec2 s5 = ImGui::CalcTextSize(line5.c_str());
 
             float text_width = std::max({s1.x, s2.x, s3.x, s4.x, s5.x});
-            float line_height = s1.y > 0 ? s1.y : 28.0f;
+            float line_height = ImGui::GetFontSize();
 
-            if (text_width < 50.0f) {
+            const float relativeScale = UI_SCALE / toast_ui::DefaultScale;
+            if (text_width < 50.0f * relativeScale) {
                 size_t maxLen = std::max({line1.length(), line2.length(), line3.length(), line4.length(), line5.length()});
-                text_width = std::max(text_width, (float)maxLen * 8.0f);
+                text_width = std::max(text_width, (float)maxLen * 8.0f * relativeScale);
             }
 
             int line_count = 0;
@@ -1108,11 +1114,7 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
             float screen_width = io.DisplaySize.x;
             float top_y = SCREEN_PADDING;
 
-            float maxWidth = screen_width * 0.8f;
-            float effectiveWidth = std::min(total_width, maxWidth);
-
-            float target_onscreen_x = screen_width - effectiveWidth - SCREEN_PADDING;
-            if (target_onscreen_x < SCREEN_PADDING) target_onscreen_x = SCREEN_PADDING;
+            float target_onscreen_x = toast_ui::OnscreenX(screen_width, total_width, SCREEN_PADDING);
             float target_offscreen_x = screen_width + SCREEN_PADDING;
 
             if (g_toastCurrentX == -10000.0f) {
@@ -1120,13 +1122,14 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
             }
 
             float deltaTime = io.DeltaTime;
-            float animSpeed = 1500.0f;
+            float animSpeed = 1500.0f * resolutionScale;
 
             if (g_toastTimer > 0.0f) {
                 if (g_toastCurrentX > target_onscreen_x) {
                     g_toastCurrentX -= animSpeed * deltaTime;
-                    if (g_toastCurrentX < target_onscreen_x) g_toastCurrentX = target_onscreen_x;
                 }
+                // A smaller toast must also move right when the slider changes.
+                if (g_toastCurrentX < target_onscreen_x) g_toastCurrentX = target_onscreen_x;
                 g_toastTimer -= deltaTime;
             } else {
                 if (g_toastCurrentX < target_offscreen_x) {
@@ -1143,7 +1146,7 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
                 dl->AddRectFilled(
                     ImVec2(g_toastCurrentX + note_icon_width, y),
                     ImVec2(g_toastCurrentX + total_width, y + total_height),
-                    IM_COL32(0, 0, 0, 180), 8.0f
+                    IM_COL32(0, 0, 0, 180), 8.0f * relativeScale
                 );
 
                 if (g_pToastTexture) {
@@ -1168,8 +1171,6 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
                 DrawLine(line4, IM_COL32(180, 180, 180, 255));
                 DrawLine(line5, IM_COL32(180, 180, 180, 255));
             }
-
-            if (fontPushed) ImGui::PopFont();
         }
     }
 
