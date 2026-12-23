@@ -32,6 +32,7 @@
 #include "bgm_path_utils.h"
 #include "owner_thread_subclass.h"
 #include "synchronized_snapshot.h"
+#include "toast_ui.h"
 
 // =============================================================
 // CONFIGURATION SYSTEM
@@ -57,7 +58,7 @@ struct ModConfig {
     float toastDuration = 5.0f;
     int cooldownHours = 5;
     bool showJapanese = true;
-    float uiScale = 0.65f;
+    float uiScale = toast_ui::DefaultScale;
 };
 
 struct BgmInfo {
@@ -295,7 +296,7 @@ void LoadConfig() {
         if (config["ToastDuration"]) loadedConfig.toastDuration = config["ToastDuration"].as<float>();
         if (config["CooldownHours"]) loadedConfig.cooldownHours = config["CooldownHours"].as<int>();
         if (config["ShowJapanese"]) loadedConfig.showJapanese = config["ShowJapanese"].as<bool>();
-        if (config["UIScale"]) loadedConfig.uiScale = config["UIScale"].as<float>();
+        if (config["UIScale"]) loadedConfig.uiScale = toast_ui::NormalizeScale(config["UIScale"].as<float>());
         g_ModConfig.Store(loadedConfig);
     } catch (...) {}
 }
@@ -929,7 +930,7 @@ HRESULT WINAPI My_EndScene(IDirect3DDevice9* pDevice) {
             ImGui::Checkbox("Ignore Cooldown (Always Show)", &config.ignoreCooldown);
             ImGui::Checkbox("Show Japanese Name", &config.showJapanese);
             ImGui::SliderFloat("Toast Duration", &config.toastDuration, 1.0f, 20.0f, "%.1f seconds");
-            ImGui::SliderFloat("UI Scale", &config.uiScale, 0.3f, 2.0f, "%.2f");
+            ImGui::SliderFloat("Toast Scale", &config.uiScale, toast_ui::MinScale, toast_ui::MaxScale, "%.2f");
             int h = config.cooldownHours;
             if (ImGui::SliderInt("Cooldown (Hours)", &h, 0, 24)) config.cooldownHours = h;
             ImGui::Separator();
@@ -978,20 +979,19 @@ HRESULT WINAPI My_EndScene(IDirect3DDevice9* pDevice) {
         if (g_toastCurrentX != -10000.0f && g_toastTimer > 0.0f) g_toastCurrentX = -10000.0f;
     }
     
-    const float UI = config.uiScale, SP = 10.0f, TX = 20.0f * UI, TY = 15.0f * UI, RO = 8.0f * UI;
+    const float UI = toast_ui::NormalizeScale(config.uiScale), SP = 10.0f, TX = 20.0f * UI, TY = 15.0f * UI, RO = 8.0f * UI;
     {
         std::lock_guard<std::mutex> lock(g_BgmMutex);
         if ((g_toastTimer > 0.0f || g_toastCurrentX != -10000.0f) && !g_currentBgmInfo.songName.empty()) {
-            bool fP = false;
-            if (g_pToastFont && g_pToastFont->IsLoaded()) { ImGui::PushFont(g_pToastFont); fP = true; }
+            toast_ui::FontScope toastFont(g_pToastFont, UI);
             ImVec2 s1 = ImGui::CalcTextSize(g_currentBgmInfo.songName.c_str());
-            float LH = s1.y > 0 ? s1.y : (28.0f * UI);
+            float LH = ImGui::GetFontSize();
             std::string dt = (!g_currentBgmInfo.disc.empty() || !g_currentBgmInfo.track.empty()) ? "Disc " + g_currentBgmInfo.disc + ", Track " + g_currentBgmInfo.track : "";
             ImVec2 s2 = (config.showJapanese && !g_currentBgmInfo.japaneseName.empty()) ? ImGui::CalcTextSize(g_currentBgmInfo.japaneseName.c_str()) : ImVec2(0,0);
             float TW = std::max({s1.x, s2.x, ImGui::CalcTextSize(dt.c_str()).x, ImGui::CalcTextSize(g_currentBgmInfo.album.c_str()).x});
             int LC = 0; if (!g_currentBgmInfo.songName.empty()) LC++; if (config.showJapanese && !g_currentBgmInfo.japaneseName.empty()) LC++; if (!dt.empty()) LC++; if (!g_currentBgmInfo.album.empty()) LC++;
             float TH = LH * (float)LC + (LH * 0.2f * (LC - 1)), TTH = TH + (TY * 2.0f), NIW = TTH, BW = TW + (TX * 2.0f), TTW = NIW + BW;
-            float target = io.DisplaySize.x - TTW - SP; if (target < SP) target = SP;
+            float target = toast_ui::OnscreenX(io.DisplaySize.x, TTW, SP);
             if (g_toastCurrentX == -10000.0f) g_toastCurrentX = io.DisplaySize.x + SP;
             float delta = io.DeltaTime;
             if (g_toastTimer > 0.0f) {
@@ -1016,7 +1016,6 @@ HRESULT WINAPI My_EndScene(IDirect3DDevice9* pDevice) {
                 DrawLine(dt, IM_COL32(180, 180, 180, 255));
                 DrawLine(g_currentBgmInfo.album, IM_COL32(180, 180, 180, 255));
             }
-            if (fP) ImGui::PopFont();
         }
     }
     ImGui::EndFrame();
