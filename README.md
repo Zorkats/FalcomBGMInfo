@@ -74,5 +74,9 @@ It is designed to be lightweight, compatible with Steam Deck/Linux, and requires
 
 ---
 
+## Toast scaling
+
+Open the settings menu (F1 by default) to adjust **Toast Scale**. Enable **Auto Scale (1080p reference)** to additionally scale the notification by the output back-buffer height: 720p = 0.67x, 1080p = 1x, 1440p = 1.33x, and 2160p = 2x. The manual slider remains available for fine tuning. Automatic scaling is disabled by default to preserve existing configurations.
+
 ## Troubleshooting
 * **Crash on Linux?** Ensure you are using the correct Launch Option string above. If the game crashes immediately, verify you downloaded the correct version (Modern vs. Retro) matching the game's engine.

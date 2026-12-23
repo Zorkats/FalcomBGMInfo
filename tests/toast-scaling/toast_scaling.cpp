@@ -17,6 +17,17 @@ int main() {
     Check(NormalizeScale(std::numeric_limits<float>::quiet_NaN()) == DefaultScale, "invalid scale must use default");
     Check(NormalizeScale(-1.0f) == MinScale, "scale below slider range");
     Check(NormalizeScale(10.0f) == MaxScale, "scale above slider range");
+    Check(EffectiveScale(DefaultScale, false, 2160.0f) == DefaultScale, "automatic scaling is opt-in");
+    Check(EffectiveScale(DefaultScale, true, 1080.0f) == DefaultScale, "1080p must retain default size");
+    Check(EffectiveScale(DefaultScale, true, 2160.0f) == 1.3f, "4K must double the default scale");
+    Check(std::abs(ResolutionMultiplier(true, 720.0f) - 2.0f / 3.0f) < 0.0001f, "720p multiplier");
+    Check(std::abs(ResolutionMultiplier(true, 1440.0f) - 4.0f / 3.0f) < 0.0001f, "1440p multiplier");
+    Check(EffectiveScale(1.0f, true, 2160.0f) == 2.0f, "manual adjustment must combine with automatic scaling");
+    Check(EffectiveScale(MaxScale, true, 2160.0f) == 4.0f, "effective scale can exceed the manual slider maximum");
+    Check(ResolutionMultiplier(true, 0.0f) == 1.0f, "missing output dimensions must use neutral scale");
+    Check(ResolutionMultiplier(true, std::numeric_limits<float>::infinity()) == 1.0f, "invalid output dimensions must use neutral scale");
+    Check(ResolutionMultiplier(true, 1.0f) == 0.25f, "minimum resolution multiplier");
+    Check(ResolutionMultiplier(true, 100000.0f) == 4.0f, "maximum resolution multiplier");
     Check(OnscreenX(3840.0f, 3100.0f, 10.0f) == 730.0f, "wide toast must align its actual right edge");
 
     ImGui::CreateContext();
@@ -72,5 +83,24 @@ int main() {
     }
     Check(ImGui::GetFontSize() == menuSize, "fallback must restore menu size");
     ImGui::Render();
+
+    // A resolution change between frames must resize the actual toast font,
+    // while leaving the menu font unchanged. Also exercise >2 effective scale.
+    for (float height : {720.0f, 1080.0f, 1440.0f, 2160.0f, 1080.0f}) {
+        io.DisplaySize = ImVec2(height * 16.0f / 9.0f, height);
+        ImGui::NewFrame();
+        {
+            FontScope scoped(toast, EffectiveScale(DefaultScale, true, io.DisplaySize.y));
+            const float expected = 28.0f * height / 1080.0f;
+            Check(std::abs(ImGui::GetFontSize() - expected) <= 1.0f, "actual font must follow output height");
+        }
+        {
+            FontScope scoped(toast, EffectiveScale(MaxScale, true, io.DisplaySize.y));
+            const float expected = 28.0f * MaxScale / DefaultScale * height / 1080.0f;
+            Check(std::abs(ImGui::GetFontSize() - expected) <= 1.0f, "font must not clamp effective scale to manual maximum");
+        }
+        Check(ImGui::GetFontSize() == menuSize, "auto scale must not alter menu font");
+        ImGui::Render();
+    }
     ImGui::DestroyContext();
 }

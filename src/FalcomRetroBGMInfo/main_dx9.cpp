@@ -59,6 +59,7 @@ struct ModConfig {
     int cooldownHours = 5;
     bool showJapanese = true;
     float uiScale = toast_ui::DefaultScale;
+    bool autoScale = false;
 };
 
 struct BgmInfo {
@@ -265,6 +266,7 @@ void SaveConfig() {
             out << YAML::Key << "CooldownHours" << YAML::Value << config.cooldownHours;
             out << YAML::Key << "ShowJapanese" << YAML::Value << config.showJapanese;
             out << YAML::Key << "UIScale" << YAML::Value << config.uiScale;
+            out << YAML::Key << "AutoScale" << YAML::Value << config.autoScale;
             out << YAML::EndMap;
             const std::string serializedConfig = out.c_str();
             std::ofstream fout(
@@ -297,6 +299,7 @@ void LoadConfig() {
         if (config["CooldownHours"]) loadedConfig.cooldownHours = config["CooldownHours"].as<int>();
         if (config["ShowJapanese"]) loadedConfig.showJapanese = config["ShowJapanese"].as<bool>();
         if (config["UIScale"]) loadedConfig.uiScale = toast_ui::NormalizeScale(config["UIScale"].as<float>());
+        if (config["AutoScale"]) loadedConfig.autoScale = config["AutoScale"].as<bool>();
         g_ModConfig.Store(loadedConfig);
     } catch (...) {}
 }
@@ -879,9 +882,13 @@ HRESULT WINAPI My_EndScene(IDirect3DDevice9* pDevice) {
     IDirect3DSurface9* pCurrentRT = nullptr;
     IDirect3DSurface9* pBackBuffer = nullptr;
     bool isBackBuffer = false;
+    D3DSURFACE_DESC backBufferDesc = {};
     if (SUCCEEDED(pDevice->GetRenderTarget(0, &pCurrentRT)) && pCurrentRT) {
         if (SUCCEEDED(pDevice->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &pBackBuffer)) && pBackBuffer) {
             isBackBuffer = (pCurrentRT == pBackBuffer);
+            if (isBackBuffer && FAILED(pBackBuffer->GetDesc(&backBufferDesc))) {
+                backBufferDesc = {};
+            }
             pBackBuffer->Release();
         }
         pCurrentRT->Release();
@@ -919,8 +926,17 @@ HRESULT WINAPI My_EndScene(IDirect3DDevice9* pDevice) {
     bool saveConfigRequested = false;
     ImGui_ImplDX9_NewFrame();
     ImGui_ImplWin32_NewFrame();
-    ImGui::NewFrame();
     ImGuiIO& io = ImGui::GetIO();
+    if (backBufferDesc.Width > 0 && backBufferDesc.Height > 0) {
+        io.DisplaySize = ImVec2((float)backBufferDesc.Width, (float)backBufferDesc.Height);
+    }
+    if (io.DisplaySize.x != g_lastDisplayWidth || io.DisplaySize.y != g_lastDisplayHeight) {
+        g_lastDisplayWidth = io.DisplaySize.x;
+        g_lastDisplayHeight = io.DisplaySize.y;
+        std::lock_guard<std::mutex> lock(g_BgmMutex);
+        if (g_toastCurrentX != -10000.0f && g_toastTimer > 0.0f) g_toastCurrentX = -10000.0f;
+    }
+    ImGui::NewFrame();
     g_isRemapping = false;
     
     bool showMenu = g_showMenu.load();
@@ -930,7 +946,11 @@ HRESULT WINAPI My_EndScene(IDirect3DDevice9* pDevice) {
             ImGui::Checkbox("Ignore Cooldown (Always Show)", &config.ignoreCooldown);
             ImGui::Checkbox("Show Japanese Name", &config.showJapanese);
             ImGui::SliderFloat("Toast Duration", &config.toastDuration, 1.0f, 20.0f, "%.1f seconds");
+            ImGui::Checkbox("Auto Scale (1080p reference)", &config.autoScale);
             ImGui::SliderFloat("Toast Scale", &config.uiScale, toast_ui::MinScale, toast_ui::MaxScale, "%.2f");
+            if (config.autoScale) {
+                ImGui::Text("Resolution multiplier: %.2fx", toast_ui::ResolutionMultiplier(true, io.DisplaySize.y));
+            }
             int h = config.cooldownHours;
             if (ImGui::SliderInt("Cooldown (Hours)", &h, 0, 24)) config.cooldownHours = h;
             ImGui::Separator();
@@ -971,15 +991,9 @@ HRESULT WINAPI My_EndScene(IDirect3DDevice9* pDevice) {
         }
     }
     
-    D3DVIEWPORT9 vp; pDevice->GetViewport(&vp);
-    io.DisplaySize = ImVec2((float)vp.Width, (float)vp.Height);
-    if (vp.Width != g_lastDisplayWidth || vp.Height != g_lastDisplayHeight) {
-        g_lastDisplayWidth = (float)vp.Width; g_lastDisplayHeight = (float)vp.Height;
-        std::lock_guard<std::mutex> lock(g_BgmMutex);
-        if (g_toastCurrentX != -10000.0f && g_toastTimer > 0.0f) g_toastCurrentX = -10000.0f;
-    }
-    
-    const float UI = toast_ui::NormalizeScale(config.uiScale), SP = 10.0f, TX = 20.0f * UI, TY = 15.0f * UI, RO = 8.0f * UI;
+    const float resolutionScale = toast_ui::ResolutionMultiplier(config.autoScale, io.DisplaySize.y);
+    const float UI = toast_ui::EffectiveScale(config.uiScale, config.autoScale, io.DisplaySize.y);
+    const float SP = 10.0f * resolutionScale, TX = 20.0f * UI, TY = 15.0f * UI, RO = 8.0f * UI;
     {
         std::lock_guard<std::mutex> lock(g_BgmMutex);
         if ((g_toastTimer > 0.0f || g_toastCurrentX != -10000.0f) && !g_currentBgmInfo.songName.empty()) {
@@ -995,11 +1009,11 @@ HRESULT WINAPI My_EndScene(IDirect3DDevice9* pDevice) {
             if (g_toastCurrentX == -10000.0f) g_toastCurrentX = io.DisplaySize.x + SP;
             float delta = io.DeltaTime;
             if (g_toastTimer > 0.0f) {
-                if (g_toastCurrentX > target) g_toastCurrentX -= 1500.0f * delta;
+                if (g_toastCurrentX > target) g_toastCurrentX -= 1500.0f * resolutionScale * delta;
                 if (g_toastCurrentX < target) g_toastCurrentX = target;
                 g_toastTimer -= delta;
             } else {
-                if (g_toastCurrentX < io.DisplaySize.x + SP) g_toastCurrentX += 1500.0f * delta;
+                if (g_toastCurrentX < io.DisplaySize.x + SP) g_toastCurrentX += 1500.0f * resolutionScale * delta;
                 else g_toastCurrentX = -10000.0f;
             }
             if (g_toastCurrentX != -10000.0f) {

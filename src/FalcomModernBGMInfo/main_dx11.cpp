@@ -66,6 +66,7 @@ struct ModConfig {
     int cooldownHours = 5;
     bool showJapanese = true;
     float uiScale = toast_ui::DefaultScale;
+    bool autoScale = false;
 };
 
 GameConfig g_Config;
@@ -177,6 +178,7 @@ void SaveConfig() {
             out << YAML::Key << "CooldownHours" << YAML::Value << config.cooldownHours;
             out << YAML::Key << "ShowJapanese" << YAML::Value << config.showJapanese;
             out << YAML::Key << "UIScale" << YAML::Value << config.uiScale;
+            out << YAML::Key << "AutoScale" << YAML::Value << config.autoScale;
             out << YAML::EndMap;
             const std::string serializedConfig = out.c_str();
             std::ofstream fout(
@@ -213,6 +215,7 @@ void LoadConfig() {
         if (config["CooldownHours"]) loadedConfig.cooldownHours = config["CooldownHours"].as<int>();
         if (config["ShowJapanese"]) loadedConfig.showJapanese = config["ShowJapanese"].as<bool>();
         if (config["UIScale"]) loadedConfig.uiScale = toast_ui::NormalizeScale(config["UIScale"].as<float>());
+        if (config["AutoScale"]) loadedConfig.autoScale = config["AutoScale"].as<bool>();
         g_ModConfig.Store(loadedConfig);
         Log("Config loaded from: " + path);
     } catch (const std::exception& e) {
@@ -1024,7 +1027,11 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
             ImGui::Checkbox("Ignore Cooldown (Always Show)", &config.ignoreCooldown);
             ImGui::Checkbox("Show Japanese Name", &config.showJapanese);
             ImGui::SliderFloat("Toast Duration", &config.toastDuration, 1.0f, 20.0f, "%.1f seconds");
+            ImGui::Checkbox("Auto Scale (1080p reference)", &config.autoScale);
             ImGui::SliderFloat("Toast Scale", &config.uiScale, toast_ui::MinScale, toast_ui::MaxScale, "%.2f");
+            if (config.autoScale) {
+                ImGui::Text("Resolution multiplier: %.2fx", toast_ui::ResolutionMultiplier(true, io.DisplaySize.y));
+            }
 
             int h = config.cooldownHours;
             if (ImGui::SliderInt("Cooldown (Hours)", &h, 0, 24)) {
@@ -1053,8 +1060,9 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
         }
     }
 
-    const float UI_SCALE = toast_ui::NormalizeScale(config.uiScale);
-    const float SCREEN_PADDING = 10.0f;
+    const float resolutionScale = toast_ui::ResolutionMultiplier(config.autoScale, io.DisplaySize.y);
+    const float UI_SCALE = toast_ui::EffectiveScale(config.uiScale, config.autoScale, io.DisplaySize.y);
+    const float SCREEN_PADDING = 10.0f * resolutionScale;
     const float TEXT_PADDING_X = 20.0f * UI_SCALE;
     const float TEXT_PADDING_Y = 15.0f * UI_SCALE;
 
@@ -1114,7 +1122,7 @@ bool RenderOverlayLocked(IDXGISwapChain* pSwapChain) {
             }
 
             float deltaTime = io.DeltaTime;
-            float animSpeed = 1500.0f;
+            float animSpeed = 1500.0f * resolutionScale;
 
             if (g_toastTimer > 0.0f) {
                 if (g_toastCurrentX > target_onscreen_x) {
